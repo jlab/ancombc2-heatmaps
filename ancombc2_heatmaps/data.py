@@ -6,8 +6,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-import qiime2
+
+import io
+import h5py
+import biom
 from biom import Table
+import zipfile
 
 from .config import ANCOMConfig, Subset
 from .taxonomy import list_available_queries, match_taxa, normalize_taxon_label
@@ -20,12 +24,20 @@ def read_table_auto(path: str) -> pd.DataFrame:
 
 
 def load_qza_table_as_df(path: str) -> pd.DataFrame:
-    artifact = qiime2.Artifact.load(path)
-    table = artifact.view(Table)
-    df = table.to_dataframe(dense=True)
-    df.index = df.index.astype(str)
-    df.columns = df.columns.astype(str)
-    return df
+    with zipfile.ZipFile(path, "r") as zf:
+        for fo in zf.namelist():
+            if fo.endswith('feature-table.biom'):
+                with zf.open(fo) as f:
+                    biom_bytes = f.read()
+                    bio = io.BytesIO(biom_bytes)
+                    with h5py.File(bio, "r") as h5:
+                        table = Table.from_hdf5(h5)
+                        df = pd.DataFrame(table.matrix_data.T.todense().astype(int),
+                                          index=table.ids(axis='sample'),
+                                          columns=table.ids(axis='observation')).T
+                        df.index = df.index.astype(str)
+                        df.columns = df.columns.astype(str)
+                        return df
 
 
 def read_ancom_jsonl(path: str) -> pd.DataFrame:
@@ -149,6 +161,7 @@ class ANCOMData:
             subset_label=subset.label,
             variable_name=cfg.variable_name,
         )
+
         return os.path.join(cfg.ancom_base, rel)
 
     def explain_paths(self, subset: Subset) -> pd.DataFrame:
